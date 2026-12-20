@@ -11,16 +11,16 @@
   const FALLBACK = "en-US";
 
   function punctRuQ() {
-    return /\b(почему|зачем|как|кто|что|где|когда|сколько|чей|какой|который)\b/i;
+    return /(?<![\p{L}\p{N}])(почему|зачем|как|кто|что|где|когда|сколько|чей|какой|который)(?![\p{L}\p{N}])/iu;
   }
   function punctRuE() {
-    return /\b(как|что за|ну и|ура|ой|ах|ого)\b/i;
+    return /(?<![\p{L}\p{N}])(как|что за|ну и|ура|ой|ах|ого)(?![\p{L}\p{N}])/iu;
   }
   function punctUkQ() {
-    return /\b(чому|навіщо|як|хто|що|де|коли|скільки|чий|який|котрий)\b/i;
+    return /(?<![\p{L}\p{N}])(чому|навіщо|як|хто|що|де|коли|скільки|чий|який|котрий)(?![\p{L}\p{N}])/iu;
   }
   function punctUkE() {
-    return /\b(як|ну і|ура|ой|ах|ого)\b/i;
+    return /(?<![\p{L}\p{N}])(як|ну і|ура|ой|ах|ого)(?![\p{L}\p{N}])/iu;
   }
   function punctEnQ() {
     return /\b(why|what|where|when|who|whom|whose|how|which)\b/i;

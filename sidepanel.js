@@ -23,9 +23,12 @@ class SpeechToTextPro {
     this._transientStatusTimer = null;
 
     this.privacyConsentAccepted = false;
+    this.settingsLoaded = false;
     this.sidePanelPort = null;
     this.pendingStartAfterMic = false;
     this.awaitingMicGrant = false;
+    this.preparing = false;
+    this.stopping = false;
 
     this.initializeElements();
     if (this.autoPunctuationSelect) {
@@ -61,7 +64,7 @@ class SpeechToTextPro {
       if (chrome.windows?.getCurrent) {
         chrome.windows.getCurrent((win) => {
           this.windowId = win?.id ?? null;
-          this.postToBackground({ type: "panelHello" });
+          if (this.settingsLoaded) this.postToBackground({ type: "panelHello" });
         });
       }
     } catch (error) {
@@ -127,6 +130,14 @@ class SpeechToTextPro {
     }
 
     if (!msg.type) return;
+    if (["recorderStarted", "recorderPaused", "recorderStopped", "recorderWindowClosed", "recorderError"].includes(msg.type)) {
+      clearTimeout(this._transientStatusTimer);
+    }
+
+    if (msg.type === "pasteCompleted") {
+      this.showTransientStatus(msg.success ? this.pack.toastPasteOk : this.pack.toastPasteFail, 2500, !msg.success);
+      return;
+    }
 
     if (msg.type === "recorderResult" && Array.isArray(msg.chunks)) {
       this.applyRecorderChunks(msg.chunks);
@@ -144,6 +155,8 @@ class SpeechToTextPro {
     }
 
     if (msg.type === "recorderStarted") {
+      this.preparing = false;
+      this.pendingStartAfterMic = false;
       this.isRecording = true;
       this.isPaused = false;
       this.awaitingMicGrant = false;
@@ -154,6 +167,7 @@ class SpeechToTextPro {
     }
 
     if (msg.type === "recorderPaused") {
+      this.preparing = false;
       this.isPaused = true;
       this.isRecording = false;
       this.stopTimer();
@@ -162,6 +176,8 @@ class SpeechToTextPro {
     }
 
     if (msg.type === "recorderStopped" || msg.type === "recorderWindowClosed") {
+      if (this.stopping && msg.type === "recorderStopped") return;
+      this.stopping = false;
       if (
         msg.type === "recorderStopped" &&
         this.suppressStoppedUntil &&
@@ -169,7 +185,8 @@ class SpeechToTextPro {
       ) {
         return;
       }
-      const wasLive = this.isRecording || this.isPaused;
+      const wasLive = this.isRecording || this.isPaused || this.preparing;
+      this.preparing = false;
       this.isRecording = false;
       this.isPaused = false;
       this.awaitingMicGrant = false;
@@ -185,6 +202,8 @@ class SpeechToTextPro {
     if (msg.type === "recorderError") {
       const errorCode = msg.error || "unknown";
       this.suppressStoppedUntil = Date.now() + 1500;
+      this.preparing = false;
+      this.stopping = false;
       this.isRecording = false;
       this.isPaused = false;
       this.awaitingMicGrant = false;
@@ -192,6 +211,8 @@ class SpeechToTextPro {
       this.stopTimer();
       if (errorCode === "not-allowed" || errorCode === "permission-denied") {
         this.showMicrophoneDenied();
+      } else if (errorCode === "unsupported") {
+        this.updateUIStatus("error", this.pack.statusBrowserErr);
       } else if (errorCode === "network") {
         this.updateUIStatus("error", this.pack.errNetwork);
         this.status.textContent = this.pack.errNetworkDetail;
@@ -209,15 +230,11 @@ class SpeechToTextPro {
       if (this.pendingStartAfterMic && !this.isRecording) {
         this.pendingStartAfterMic = false;
         this.updateUIStatus("preparing", this.pack.statusMicWait);
-        this.postToBackground({
-          type: "startRecording",
-          language: this.languageSelect?.value || this.currentLanguage,
-        });
         return;
       }
 
       this.pendingStartAfterMic = false;
-      if (!this.isRecording) {
+      if (!this.isRecording && !this.preparing) {
         this.updateUIStatus("idle", this.pack.statusReady);
       }
       return;
@@ -226,7 +243,6 @@ class SpeechToTextPro {
     if (msg.type === "needMicFocus") {
       // Background shows the recorder tab beside this page for Allow.
       this.awaitingMicGrant = true;
-      this.pendingStartAfterMic = true;
       this.updateUIStatus("preparing", this.pack.statusMicWait);
     }
   }
@@ -426,6 +442,7 @@ class SpeechToTextPro {
 
     if (this.isRecording) this.updateUIStatus("recording");
     else if (this.isPaused) this.updateUIStatus("paused");
+    else if (this.preparing || this.stopping) this.updateUIStatus("preparing");
     else this.updateUIStatus("idle");
   }
 
@@ -498,13 +515,7 @@ class SpeechToTextPro {
     document.addEventListener("visibilitychange", syncMotion);
     syncMotion();
 
-    this.output.addEventListener("paste", () => {
-      setTimeout(() => {
-        this.updateStats();
-        this.updateEditorOverlay();
-        this.saveTextDraft();
-      }, 50);
-    });
+    window.addEventListener("pagehide", () => this.finishDraft());
   }
 
   checkBrowserSupport() {
@@ -571,6 +582,8 @@ class SpeechToTextPro {
   }
 
   async startRecording() {
+    if (!this.settingsLoaded) return;
+    if (this.isRecording || this.preparing || this.awaitingMicGrant || this.stopping) return;
     if (!this.privacyConsentAccepted) {
       this.showPrivacyConsent();
       this.showTransientStatus(this.pack.privacyRequired, 2500, true);
@@ -587,10 +600,12 @@ class SpeechToTextPro {
     this.interimTranscript = "";
     this.isPaused = false;
     this.pendingStartAfterMic = true;
+    this.preparing = true;
     this.updateUIStatus("preparing", this.pack.statusMicWait);
     this.instructions.style.display = "none";
     this.saveSettings();
     await this.ensureWindowId();
+    if (!this.preparing) return;
 
     // Open/reuse recorder beside this page; it hides after mic/start.
     this.postToBackground({
@@ -618,9 +633,11 @@ class SpeechToTextPro {
     this.finalTranscript = this.output.value;
     this.interimTranscript = "";
     this.pendingStartAfterMic = true;
+    this.preparing = true;
     this.updateUIStatus("preparing", this.pack.statusMicWait);
     this.saveSettings();
     await this.ensureWindowId();
+    if (!this.preparing) return;
 
     this.postToBackground({
       type: "resumeRecording",
@@ -629,6 +646,9 @@ class SpeechToTextPro {
   }
 
   stopRecording() {
+    if (this.stopping || (!this.isPaused && !this.isRecording && !this.preparing && !this.awaitingMicGrant)) return;
+    this.stopping = true;
+    this.preparing = false;
     this.isPaused = false;
     this.isRecording = false;
     this.awaitingMicGrant = false;
@@ -636,7 +656,7 @@ class SpeechToTextPro {
     this.postToBackground({ type: "stopRecording" });
     this.stopTimer();
     this.saveTextDraft();
-    this.updateUIStatus("idle", this.pack.statusStopped);
+    this.updateUIStatus("preparing", this.pack.statusStopped);
   }
 
   async insertTextToActiveField() {
@@ -685,9 +705,11 @@ class SpeechToTextPro {
           Array.isArray(response.origins) && response.origins.length
             ? response.origins
             : ["https://*/*", "http://*/*"];
-        const granted = await chrome.permissions.request({ origins });
-        if (granted) {
-          return requestPaste().then(handlePasteResponse);
+        try {
+          const granted = await chrome.permissions.request({ origins });
+          if (granted) return requestPaste().then(handlePasteResponse);
+        } catch (error) {
+          console.warn("Paste permission request failed", error);
         }
       }
       handlePasteResponse(response);
@@ -717,10 +739,12 @@ class SpeechToTextPro {
     }
 
     let formatted = text.trim();
+    if (!formatted) return "";
+    const punctuation = globalThis.AppI18n?.getPack(this.currentLanguage) || this.pack;
 
     const committedBefore = this.finalTranscript.trimEnd();
-    const lastChar = committedBefore.slice(-1);
-    const sentenceEndChars = [".", "?", "!", ":", ";", "\n", "…"];
+    const lastChar = this.finalTranscript.endsWith("\n") ? "\n" : committedBefore.slice(-1);
+    const sentenceEndChars = [".", "?", "!", ":", ";", "\n", "…", "。", "？", "！"];
     const isStartOfSentence =
       committedBefore.length === 0 || sentenceEndChars.includes(lastChar);
 
@@ -728,7 +752,7 @@ class SpeechToTextPro {
       formatted = formatted.charAt(0).toUpperCase() + formatted.slice(1);
     }
 
-    if (!formatted.match(/[.?!,;:]$/)) {
+    if (!formatted.match(/[.?!,;:…。，？！；：]$/)) {
       if (this.autoPunctuationLevel === "low") {
         formatted += ".";
       } else if (
@@ -738,9 +762,9 @@ class SpeechToTextPro {
         formatted += ".";
       } else if (this.autoPunctuationLevel === "high") {
         const lower = formatted.toLowerCase();
-        if (this.matchesAtStart(lower, this.pack.punctQuestionRe)) {
+        if (this.matchesAtStart(lower, punctuation.punctQuestionRe)) {
           formatted += "?";
-        } else if (lower.match(this.pack.punctExclaimRe)) {
+        } else if (lower.match(punctuation.punctExclaimRe)) {
           formatted += "!";
         } else if (formatted.length > 5) {
           formatted += ".";
@@ -772,6 +796,7 @@ class SpeechToTextPro {
       if (this.isRecording) this.updateUIStatus("recording");
       else if (this.isPaused)
         this.updateUIStatus("paused", this.pack.statusPaused);
+      else if (this.preparing || this.awaitingMicGrant || this.stopping) this.updateUIStatus("preparing");
       else this.updateUIStatus("idle");
     };
 
@@ -849,22 +874,21 @@ class SpeechToTextPro {
   copyToClipboard() {
     const text = this.output.value;
     const done = () => this.showTransientStatus(this.pack.toastCopied);
+    const fallback = () => {
+      this.output.select();
+      if (document.execCommand("copy")) done();
+      else this.showTransientStatus(this.pack.toastCopyFail || this.pack.statusErrorGeneric, 2500, true);
+    };
 
     if (navigator.clipboard?.writeText) {
       navigator.clipboard
         .writeText(text)
         .then(done)
-        .catch(() => {
-          this.output.select();
-          document.execCommand("copy");
-          done();
-        });
+        .catch(fallback);
       return;
     }
 
-    this.output.select();
-    document.execCommand("copy");
-    done();
+    fallback();
   }
 
   showPrivacyConsent() {
@@ -900,9 +924,17 @@ class SpeechToTextPro {
   }
 
   closeSidePanel() {
-    if (this.isRecording || this.isPaused) {
+    if (this.isRecording || this.isPaused || this.preparing || this.awaitingMicGrant) {
       this.stopRecording();
     }
+    this.finishDraft();
+    this.safeRuntimeSend({ action: "closeSidePanel", windowId: this.windowId });
+    window.close();
+  }
+
+  finishDraft() {
+    if (this.draftFinished || !this.settingsLoaded) return;
+    this.draftFinished = true;
     if (this.saveTimeout) {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
@@ -916,8 +948,6 @@ class SpeechToTextPro {
     } else {
       this.flushTextDraft();
     }
-    this.safeRuntimeSend({ action: "closeSidePanel" });
-    window.close();
   }
 
   updateStats() {
@@ -926,7 +956,7 @@ class SpeechToTextPro {
       .split(/\s+/)
       .filter((word) => word.length > 0).length;
     this.sessionWordCount = wordCount;
-    this.sessionStats.innerHTML = `<span>${this.pack.sessionWords(wordCount)}</span>`;
+    this.sessionStats.textContent = this.pack.sessionWords(wordCount);
   }
 
   updateEditorOverlay() {
@@ -956,7 +986,7 @@ class SpeechToTextPro {
       uiLanguage: this.uiLanguageSelect?.value || this.uiLanguage,
       autoPunctuation: this.autoPunctuationSelect.value,
       draftRetention: this.draftRetentionSelect?.value || this.draftRetention,
-      textDraft: this.output.value,
+      textDraft: this.draftRetention === "on-close" ? "" : this.output.value,
       textDraftSavedAt: Date.now(),
     };
     chrome.storage.local.set(settings);
@@ -968,7 +998,7 @@ class SpeechToTextPro {
       this.saveTimeout = null;
     }
     chrome.storage.local.set({
-      textDraft: this.output.value,
+      textDraft: this.draftRetention === "on-close" ? "" : this.output.value,
       textDraftSavedAt: Date.now(),
     });
   }
@@ -1003,8 +1033,8 @@ class SpeechToTextPro {
         "privacyConsentAccepted",
       ],
       (result) => {
-        const recognition = result.language || fallback;
-        const ui = result.uiLanguage || fallback;
+        const recognition = globalThis.AppI18n.normalizeLocale(result.language || fallback);
+        const ui = globalThis.AppI18n.normalizeLocale(result.uiLanguage || fallback);
         if (this.languageSelect) {
           this.languageSelect.value = recognition;
           this.currentLanguage = recognition;
@@ -1014,22 +1044,22 @@ class SpeechToTextPro {
           this.uiLanguage = ui;
         }
         if (
-          result.autoPunctuation !== undefined &&
-          result.autoPunctuation !== null
+          ["off", "low", "medium", "high"].includes(result.autoPunctuation)
         ) {
           this.autoPunctuationSelect.value = result.autoPunctuation;
           this.autoPunctuationLevel = result.autoPunctuation;
         }
         if (this.draftRetentionSelect) {
-          const retention = result.draftRetention || "keep";
+          const retention = ["keep", "on-close", "7d"].includes(result.draftRetention)
+            ? result.draftRetention : "keep";
           this.draftRetentionSelect.value = retention;
           this.draftRetention = retention;
         }
         const draftAgeMs = Date.now() - (result.textDraftSavedAt || 0);
-        const draftExpired =
+        const draftExpired = result.draftRetention === "on-close" || (
           result.draftRetention === "7d" &&
           result.textDraftSavedAt &&
-          draftAgeMs > 7 * 24 * 60 * 60 * 1000;
+          draftAgeMs >= 7 * 24 * 60 * 60 * 1000);
         if (draftExpired) {
           chrome.storage.local.set({ textDraft: "", textDraftSavedAt: Date.now() });
         } else if (result.textDraft) {
@@ -1043,6 +1073,7 @@ class SpeechToTextPro {
           this.updateEditorOverlay();
         }
 
+        this.settingsLoaded = true;
         this.privacyConsentAccepted = Boolean(result.privacyConsentAccepted);
         if (!this.privacyConsentAccepted) {
           this.showPrivacyConsent();
@@ -1052,6 +1083,7 @@ class SpeechToTextPro {
 
         this.applyAppLocale();
         this.setupSpellCheck();
+        this.ensureWindowId().then(() => this.postToBackground({ type: "panelHello" }));
       },
     );
   }
@@ -1061,26 +1093,4 @@ let sttAppInstance = null;
 
 document.addEventListener("DOMContentLoaded", () => {
   sttAppInstance = new SpeechToTextPro();
-});
-
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (!sttAppInstance) {
-    sendResponse({ success: false, error: "Not initialized" });
-    return true;
-  }
-
-  if (request.action === "pasteCompleted") {
-    if (request.success) {
-      sttAppInstance.showTransientStatus(sttAppInstance.pack.toastPasteOk);
-    } else {
-      sttAppInstance.showTransientStatus(
-        sttAppInstance.pack.toastPasteFail,
-        2500,
-        true,
-      );
-    }
-    sendResponse({ success: true });
-  }
-
-  return true;
 });

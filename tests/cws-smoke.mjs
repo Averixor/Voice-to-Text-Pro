@@ -12,9 +12,12 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const chromeBin = "/usr/bin/google-chrome";
-const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "vttp-chrome-"));
-const debugPort = 9229;
+const chromeBin = process.env.CHROME_BIN || (
+  process.platform === "win32"
+    ? path.join(process.env.ProgramFiles || "C:/Program Files", "Google/Chrome/Application/chrome.exe")
+    : "/usr/bin/google-chrome"
+);
+let profileDir;
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -111,43 +114,33 @@ function checkPrivacyArtifacts() {
   console.log("OK privacy consent UI + privacy.html + LICENSE");
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} -> ${res.status}`);
-  return res.json();
-}
-
-async function waitForDebugger(timeoutMs = 20000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      return await fetchJson(`http://127.0.0.1:${debugPort}/json/version`);
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
+function createCDP(chrome) {
+  let nextId = 0;
+  let buffer = "";
+  const pending = new Map();
+  chrome.stdio[4].setEncoding("utf8");
+  chrome.stdio[4].on("data", (chunk) => {
+    buffer += chunk;
+    const messages = buffer.split("\0");
+    buffer = messages.pop();
+    for (const raw of messages) {
+      const message = JSON.parse(raw);
+      const request = pending.get(message.id);
+      if (!request) continue;
+      pending.delete(message.id);
+      clearTimeout(request.timer);
+      if (message.error) request.reject(new Error(JSON.stringify(message.error)));
+      else request.resolve(message.result);
     }
-  }
-  throw new Error("Chrome remote debugging did not start");
-}
-
-async function cdp(wsUrl, method, params = {}) {
-  const WebSocketCtor = globalThis.WebSocket;
-  if (!WebSocketCtor) {
-    throw new Error("no-ws");
-  }
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocketCtor(wsUrl);
-    const id = 1;
-    ws.addEventListener("open", () => {
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-    ws.addEventListener("message", (event) => {
-      const msg = JSON.parse(String(event.data));
-      if (msg.id !== id) return;
-      ws.close();
-      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    });
-    ws.addEventListener("error", () => reject(new Error("websocket error")));
+  });
+  return (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`CDP timeout: ${method}`));
+    }, 10000);
+    pending.set(id, { resolve, reject, timer });
+    chrome.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
   });
 }
 
@@ -170,98 +163,95 @@ async function checkChromeUnpacked(pageUrl) {
     chromeBin,
     [
       `--user-data-dir=${profileDir}`,
-      `--disable-extensions-except=${root}`,
-      `--load-extension=${root}`,
+      "--enable-unsafe-extension-debugging",
+      "--remote-debugging-pipe",
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-sync",
       "--disable-background-networking",
-      `--remote-debugging-port=${debugPort}`,
       "--headless=new",
       pageUrl,
     ],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], windowsHide: true },
   );
-
+  chrome.on("error", (error) => console.error(error));
+  const send = createCDP(chrome);
+  const evaluate = async (sessionId, expression) => {
+    const response = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+    if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
+    return response.result?.value;
+  };
+  const openPage = async (url) => {
+    const { targetId } = await send("Target.createTarget", { url });
+    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+    return sessionId;
+  };
   try {
-    await waitForDebugger();
-    // Give extension time to register.
-    await new Promise((r) => setTimeout(r, 2000));
-
-    const prefsPath = path.join(profileDir, "Default", "Preferences");
-    const securePrefs = path.join(
-      profileDir,
-      "Default",
-      "Secure Preferences",
-    );
-    let extensionId = null;
-    for (const p of [prefsPath, securePrefs]) {
-      if (!fs.existsSync(p)) continue;
-      const text = fs.readFileSync(p, "utf8");
-      const match = text.match(
-        /"([a-p]{32})"\s*:\s*\{[^}]*"path"\s*:\s*"[^"]*Voice-to-Text-Pro"/,
-      );
-      if (match) {
-        extensionId = match[1];
-        break;
-      }
-      // Fallback: any loaded extension id near our path
-      const idx = text.indexOf(root);
-      if (idx > 0) {
-        const slice = text.slice(Math.max(0, idx - 200), idx);
-        const idMatch = slice.match(/"([a-p]{32})"/);
-        if (idMatch) extensionId = idMatch[1];
-      }
+    await send("Browser.getVersion");
+    const { id } = await send("Extensions.loadUnpacked", { path: root });
+    assert.match(id, /^[a-p]{32}$/);
+    const base = `chrome-extension://${id}/`;
+    const panel = await openPage(base + "sidepanel.html");
+    let initialized = false;
+    for (let i = 0; i < 20 && !initialized; i++) {
+      initialized = await evaluate(panel,
+        'Boolean(typeof sttAppInstance !== "undefined" && sttAppInstance?.settingsLoaded)');
+      if (!initialized) await new Promise((resolve) => setTimeout(resolve, 250));
     }
-
-    const targets = await fetchJson(`http://127.0.0.1:${debugPort}/json/list`);
-    const pageTarget = targets.find((t) => t.type === "page" && t.url);
-    assert.ok(pageTarget, "expected a page target");
-
-    // Fetch packaged privacy page via chrome-extension URL if we found an id.
-    if (extensionId) {
-      const privacyUrl = `chrome-extension://${extensionId}/privacy.html`;
-      const sideUrl = `chrome-extension://${extensionId}/sidepanel.html`;
-      // Open via new tab HTTP endpoint
-      await fetch(
-        `http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(privacyUrl)}`,
-      ).catch(() => {});
-      await new Promise((r) => setTimeout(r, 800));
-      const after = await fetchJson(`http://127.0.0.1:${debugPort}/json/list`);
-      const privacyTab = after.find((t) => t.url?.includes("privacy.html"));
-      assert.ok(
-        privacyTab || after.some((t) => t.url?.startsWith("chrome-extension://")),
-        `expected extension page; id=${extensionId}`,
-      );
-      console.log(`OK Chrome loaded extension id=${extensionId}`);
-      console.log(`OK privacy.html reachable at ${privacyUrl}`);
-      console.log(`OK sidepanel path ${sideUrl}`);
-    } else {
-      // Headless sometimes omits prefs path; still verify process + fixture page.
-      console.log(
-        "WARN extension id not found in prefs (headless); Chrome process + fixture page OK",
-      );
-      assert.ok(pageTarget.url.includes("127.0.0.1"));
+    assert.ok(initialized, "Side panel failed to initialize");
+    assert.equal(await evaluate(panel, 'sttAppInstance.privacyConsentAccepted'), false);
+    assert.equal(await evaluate(panel, 'getComputedStyle(document.querySelector("#privacyConsent")).display'), "flex");
+    // Exercise actual UI and local settings (isolated browser profile).
+    await evaluate(panel, `document.querySelector("#privacyAcceptBtn").click();
+      document.querySelector("#draftRetention").value = "on-close";
+      document.querySelector("#draftRetention").dispatchEvent(new Event("change"));
+      sttAppInstance.output.value = "private draft";
+      sttAppInstance.flushTextDraft();
+      true`);
+    const draft = await evaluate(panel, 'chrome.storage.local.get("textDraft").then(result => result.textDraft)');
+    assert.equal(draft, "");
+    const privacy = await openPage(base + "privacy.html");
+    let title = "";
+    for (let i = 0; i < 20 && !/Privacy/i.test(title); i++) {
+      title = await evaluate(privacy, "document.title");
+      if (!/Privacy/i.test(title)) await new Promise((resolve) => setTimeout(resolve, 250));
     }
+    assert.match(title, /Privacy/i);
 
-    // Inject paste helper into the fixture page via Page.addScriptToEvaluate — skip without ws.
-    // Validate fixture DOM by serving content we control.
-    const fixtureHtml = fs.readFileSync(
-      path.join(root, "tests/fixtures/paste-targets.html"),
-      "utf8",
-    );
-    assert.match(fixtureHtml, /id="passwordField"/);
-    assert.match(fixtureHtml, /id="textField"/);
-    console.log("OK fixture page for Insert / password checks is available");
-    console.log(
-      "MANUAL remaining: Accept consent → Start recording → Insert → context-menu paste (needs mic + interactive UI)",
-    );
+    // Apply the real paste helper to the fixture in an isolated JS world.
+    const fixture = await openPage(pageUrl);
+    const fixtureReady = await evaluate(fixture, 'new Promise(resolve => { if (document.readyState === "complete") resolve(true); else addEventListener("load", () => resolve(true), {once: true}); })');
+    assert.ok(fixtureReady);
+    const helperSource = fs.readFileSync(path.join(root, "content.js"), "utf8");
+    const { frameTree } = await send("Page.getFrameTree", {}, fixture);
+    const { executionContextId } = await send("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "vttp-paste-test" }, fixture);
+    const isolate = async (expression) => {
+      const response = await send("Runtime.evaluate", { expression, contextId: executionContextId, returnByValue: true }, fixture);
+      if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
+      return response.result?.value;
+    };
+    await isolate('globalThis.chrome = {runtime: {onMessage: {addListener() {}}}}; ' + helperSource);
+    await isolate(helperSource);
+    assert.equal(await isolate('document.querySelector("#textField").focus(); __voiceToTextProContentInstance.pasteText("hello");'), true);
+    assert.match(await isolate('document.querySelector("#textField").value'), /hello/);
+    assert.equal(await isolate('document.querySelector("#passwordField").focus(); __voiceToTextProContentInstance.pasteText("secret");'), false);
+    console.log("OK Chrome loaded extension, consent, draft privacy, repeated injection, paste and password exclusion");
+    console.log("MANUAL remaining: live microphone recognition and browser permission prompts");
   } finally {
+    await send("Browser.close").catch(() => {});
     chrome.kill("SIGTERM");
+    await new Promise((resolve) => {
+      if (chrome.exitCode !== null || chrome.signalCode !== null) resolve();
+      else chrome.once("exit", resolve);
+      setTimeout(resolve, 2000).unref();
+    });
     try {
-      fs.rmSync(profileDir, { recursive: true, force: true });
+      const resolved = path.resolve(profileDir);
+      if (path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith("vttp-chrome-")) {
+        fs.rmSync(resolved, { recursive: true, force: true });
+      }
     } catch {
-      // ignore
+      // Browser handles may still be closing.
     }
   }
 }
@@ -277,6 +267,7 @@ async function main() {
     return;
   }
 
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "vttp-chrome-"));
   const { server, url } = await startStaticServer();
   try {
     await checkChromeUnpacked(url);

@@ -104,9 +104,9 @@ Voice-to-Text-Pro-v3.4/
 
 - `Ctrl+Shift+1` start — pass
 - `Ctrl+Shift+2` stop — pass
-- `Ctrl+Shift+I` insert — pass
+- `Ctrl+Shift+Enter` insert — pass
 - `Ctrl+Shift+9` toggle panel — pass
-- `Ctrl+C` / `Ctrl+Del` in field — pass
+- `Ctrl+C` in field — pass
 
 ### Punctuation
 
@@ -138,5 +138,5 @@ Voice-to-Text-Pro-v3.4/
 ---
 
 **Documentation updated:** May 2026
-**Project version (`manifest`):** 3.4
-**Status:** ready to ship after regression on language switching
+**Project version (`manifest`):** 3.4.1
+**Current verification:** see [AUDIT.md](AUDIT.md). Live microphone, permissions and Chrome Web Store submission still require interactive verification.

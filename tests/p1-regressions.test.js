@@ -290,3 +290,121 @@ test("background has no tab STT fallback helper", () => {
   );
   assert.equal(vm.runInContext("typeof sendPasteToTab", context), "function");
 });
+
+test("paste helper can be injected repeatedly without duplicate listeners", () => {
+  let listeners = 0;
+  const context = loadScript("content.js", {
+    chrome: { runtime: { onMessage: { addListener() { listeners++; } } } },
+    document: { addEventListener() {} },
+    window: {},
+  });
+  const first = context.__voiceToTextProContentInstance;
+  vm.runInContext(fs.readFileSync(path.join(projectRoot, "content.js"), "utf8"), context);
+  assert.equal(context.__voiceToTextProContentInstance, first);
+  assert.equal(listeners, 1);
+});
+
+test("punctuation follows the speech language, including Cyrillic boundaries", () => {
+  const context = loadScript("sidepanel.js", {
+    chrome: { runtime: { onMessage: { addListener() {} } } },
+    document: { addEventListener() {} },
+  });
+  vm.runInContext(fs.readFileSync(path.join(projectRoot, "i18n.js"), "utf8"), context);
+  const App = vm.runInContext("SpeechToTextPro", context);
+  const app = Object.create(App.prototype);
+  app.pack = context.AppI18n.getPack("en-US");
+  app.autoPunctuationLevel = "high";
+  app.finalTranscript = "";
+  app.currentLanguage = "ru-RU";
+  assert.equal(app.formatText("почему не работает"), "Почему не работает? ");
+  app.currentLanguage = "uk-UA";
+  assert.equal(app.formatText("чому так сталося"), "Чому так сталося? ");
+  assert.equal(app.formatText("сьогодні все добре"), "Сьогодні все добре. ");
+  assert.equal(app.formatText("   "), "");
+});
+
+test("on-close draft mode keeps text out of persistent storage", () => {
+  let saved;
+  const context = loadScript("sidepanel.js", {
+    chrome: {
+      runtime: { onMessage: { addListener() {} } },
+      storage: { local: { set(value) { saved = value; } } },
+    },
+    document: { addEventListener() {} },
+  });
+  const App = vm.runInContext("SpeechToTextPro", context);
+  const app = Object.create(App.prototype);
+  app.output = { value: "private draft" };
+  app.draftRetention = "on-close";
+  app.flushTextDraft();
+  assert.equal(saved.textDraft, "");
+  assert.equal(app.output.value, "private draft");
+  app.draftRetention = "keep";
+  app.flushTextDraft();
+  assert.equal(saved.textDraft, "private draft");
+});
+
+function recorderHarness(search = "?autostart=1") {
+  const messages = [];
+  const elements = new Map();
+  let onCommand;
+  let resolveMic;
+  let micRequests = 0;
+  let starts = 0;
+  const mic = new Promise((resolve) => { resolveMic = resolve; });
+  const context = loadScript("recorder.js", {
+    location: { search },
+    URLSearchParams,
+    AppI18n: { getPack() { return {}; }, normalizeLocale(code) { return code; } },
+    navigator: { mediaDevices: { getUserMedia() { micRequests++; return mic; } } },
+    window: { SpeechRecognition: class { start() { starts++; this.onstart(); } stop() { this.onend(); } } },
+    document: {
+      documentElement: {},
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, { style: {}, addEventListener(type, listener) { this[type] = listener; } });
+        return elements.get(id);
+      },
+    },
+    chrome: {
+      storage: { local: { get(keys, callback) { callback({ privacyConsentAccepted: true }); } } },
+      runtime: { connect() { return {
+        onMessage: { addListener(fn) { onCommand = fn; } },
+        onDisconnect: { addListener() {} },
+        postMessage(message) { messages.push(message); },
+      }; } },
+    },
+    setTimeout() { return 1; },
+    clearTimeout() {},
+  });
+  return {
+    messages,
+    command(type) { onCommand({ type }); },
+    grant() { resolveMic({ getTracks: () => [{ stop() {} }] }); },
+    get micRequests() { return micRequests; },
+    get starts() { return starts; },
+    context,
+  };
+}
+
+test("recorder waits for a start command and starts only once", async () => {
+  const recorder = recorderHarness();
+  assert.equal(recorder.micRequests, 0);
+  recorder.command("startRecording");
+  recorder.command("startRecording");
+  assert.equal(recorder.micRequests, 1);
+  recorder.grant();
+  await new Promise(setImmediate);
+  assert.equal(recorder.starts, 1);
+  assert.equal(recorder.messages.filter((msg) => msg.type === "recorderStarted").length, 1);
+});
+
+test("stopping before mic authorization completes prevents late recognition", async () => {
+  const recorder = recorderHarness();
+  recorder.command("startRecording");
+  recorder.command("stopRecording");
+  recorder.grant();
+  await new Promise(setImmediate);
+  assert.equal(recorder.starts, 0);
+  assert.equal(recorder.messages.some((msg) => msg.type === "recorderStarted"), false);
+  assert.equal(recorder.messages.some((msg) => msg.type === "recorderStopped"), true);
+});

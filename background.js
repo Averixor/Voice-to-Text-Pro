@@ -38,6 +38,7 @@ const sidePanelPorts = new Set();
 
 /** @type {Map<chrome.runtime.Port, number|null>} */
 const panelWindowByPort = new Map();
+const pendingStartWindows = new Map();
 
 /** @type {chrome.runtime.Port|null} */
 let recorderPort = null;
@@ -58,6 +59,9 @@ let dictationWindowId = null;
 
 /** @type {ReturnType<typeof setTimeout>|null} */
 let panelGoneTimer = null;
+let creatingRecorderTab = null;
+let commandGeneration = 0;
+let recorderCloseTimer = null;
 
 function defaultLocale() {
   const ui = chrome.i18n?.getUILanguage?.() || "en-US";
@@ -136,8 +140,8 @@ function clearRecorderTabState() {
 }
 
 function restoreRecorderSession() {
-  if (!chrome.storage?.session) return;
-  chrome.storage.session
+  if (!chrome.storage?.session) return Promise.resolve();
+  return chrome.storage.session
     .get(SESSION_KEY)
     .then((stored) => {
       const session = stored?.[SESSION_KEY];
@@ -153,7 +157,7 @@ function restoreRecorderSession() {
         ? session.dictationWindowId
         : null;
       if (recorderTabId == null) return;
-      chrome.tabs
+      return chrome.tabs
         .get(recorderTabId)
         .then(() => {
           scheduleStopWhenPanelGone();
@@ -181,10 +185,14 @@ async function injectPasteHelper(tabId) {
   }
 }
 
-async function pasteInTab(tabId, textToPaste) {
-  const allFrames = await injectPasteHelper(tabId);
+async function pasteInTab(tabId, textToPaste, frameId) {
   const target = { tabId };
-  if (allFrames) target.allFrames = true;
+  if (Number.isInteger(frameId)) {
+    target.frameIds = [frameId];
+    await chrome.scripting.executeScript({ target, files: ["content.js"] });
+  } else if (await injectPasteHelper(tabId)) {
+    target.allFrames = true;
+  }
 
   const probe = await chrome.scripting.executeScript({
     target,
@@ -253,12 +261,12 @@ async function sendPasteToTab(tabId, textToPaste, options = {}) {
   if (kind === "pdf") return { success: false, reason: "pdf" };
 
   try {
-    return await pasteInTab(tabId, textToPaste);
+    return await pasteInTab(tabId, textToPaste, options.frameId);
   } catch (injectError) {
     const origins = hostOriginsFor(tabUrl);
     const originPattern = origins.length === 1 ? origins[0] : undefined;
     if (requestPermission && chrome.permissions?.request) {
-      const granted = await chrome.permissions.request({ origins });
+      const granted = await chrome.permissions.request({ origins }).catch(() => false);
       if (!granted) {
         return {
           success: false,
@@ -269,7 +277,7 @@ async function sendPasteToTab(tabId, textToPaste, options = {}) {
         };
       }
       try {
-        return await pasteInTab(tabId, textToPaste);
+        return await pasteInTab(tabId, textToPaste, options.frameId);
       } catch (retryError) {
         return {
           success: false,
@@ -294,22 +302,9 @@ function openSidePanelForTab(tabId) {
   return chrome.sidePanel.open({ tabId }).catch(() => {});
 }
 
-function openSidePanelForActiveTab() {
-  return chrome.tabs
-    .query({ active: true, lastFocusedWindow: true })
-    .then((tabs) => {
-      const tabId = tabs[0]?.id;
-      if (tabId) return openSidePanelForTab(tabId);
-      return chrome.tabs
-        .query({ active: true, currentWindow: true })
-        .then((fallback) => {
-          const id = fallback[0]?.id;
-          if (id) return openSidePanelForTab(id);
-        });
-    });
-}
-
 function closeRecorderTab() {
+  clearTimeout(recorderCloseTimer);
+  recorderCloseTimer = null;
   const id = recorderTabId;
   clearRecorderTabState();
   if (id === null) return Promise.resolve();
@@ -321,14 +316,18 @@ function backgroundRecorderTab() {
   if (recorderReturnTabId === null) return Promise.resolve();
   return chrome.tabs
     .get(recorderReturnTabId)
-    .then(() => chrome.tabs.update(recorderReturnTabId, { active: true }))
+    .then(() => chrome.tabs.get(recorderTabId))
+    .then((tab) => tab.active ? chrome.tabs.update(recorderReturnTabId, { active: true }) : undefined)
     .catch(() => {
       recorderReturnTabId = null;
       persistRecorderSession();
     });
 }
 
-function closeSidePanelForTab(tabId) {
+function closeSidePanelForTab(tabId, windowId) {
+  if (chrome.sidePanel.close && Number.isInteger(windowId)) {
+    return chrome.sidePanel.close({ windowId }).catch(() => {});
+  }
   return chrome.sidePanel
     .setOptions({ tabId, enabled: false })
     .then(() =>
@@ -337,8 +336,8 @@ function closeSidePanelForTab(tabId) {
     .catch(() => {});
 }
 
-function isSidePanelConnected() {
-  return sidePanelPorts.size > 0;
+function isSidePanelConnected(windowId) {
+  return [...sidePanelPorts].some((port) => panelWindowByPort.get(port) === windowId);
 }
 
 function rememberPanelWindow(port, windowId) {
@@ -369,12 +368,10 @@ function scheduleStopWhenPanelGone() {
     panelGoneTimer = null;
     if (dictationPanelConnected()) return;
     const told = postToRecorder({ type: "stopRecording" });
-    setTimeout(
-      () => {
-        if (!dictationPanelConnected()) closeRecorderTab();
-      },
-      told ? 1200 : 0,
-    );
+    const tabId = recorderTabId;
+    recorderCloseTimer = setTimeout(() => {
+      if (recorderTabId === tabId && !dictationPanelConnected()) closeRecorderTab();
+    }, told ? 1200 : 0);
   }, PANEL_GONE_MS);
 }
 
@@ -382,7 +379,7 @@ function postToSidePanels(message, windowId) {
   let delivered = 0;
   for (const port of sidePanelPorts) {
     const portWindow = panelWindowByPort.get(port);
-    if (windowId != null && portWindow != null && portWindow !== windowId) {
+    if (windowId != null && portWindow !== windowId) {
       continue;
     }
     try {
@@ -423,12 +420,17 @@ function requestLiveDraft(windowId) {
         break;
       }
     }
-    if (!port && sidePanelPorts.size === 1) {
-      port = sidePanelPorts.values().next().value;
-    }
+
     const fromStorage = () => {
-      chrome.storage.local.get("textDraft", (result) => {
-        resolve(result.textDraft || "");
+      chrome.storage.local.get(["textDraft", "textDraftSavedAt", "draftRetention"], (result) => {
+        const expired = result.draftRetention === "7d" && result.textDraftSavedAt &&
+          Date.now() - result.textDraftSavedAt >= 7 * 24 * 60 * 60 * 1000;
+        if (expired || result.draftRetention === "on-close") {
+          chrome.storage.local.set({ textDraft: "", textDraftSavedAt: Date.now() });
+          resolve("");
+        } else {
+          resolve(result.textDraft || "");
+        }
       });
     };
     if (!port) {
@@ -458,8 +460,9 @@ function requestLiveDraft(windowId) {
 }
 
 function placeRecorderBesideActiveTab(tabId) {
+  const query = dictationWindowId == null ? { active: true, currentWindow: true } : { active: true, windowId: dictationWindowId };
   return chrome.tabs
-    .query({ active: true, currentWindow: true })
+    .query(query)
     .then((tabs) => {
       const active = tabs[0];
       if (!active || active.id === tabId) return;
@@ -472,46 +475,39 @@ function placeRecorderBesideActiveTab(tabId) {
 }
 
 function openRecorderTab(autostart) {
-  const url =
-    chrome.runtime.getURL("recorder.html") +
+  const url = chrome.runtime.getURL("recorder.html") +
     (autostart ? "?autostart=1" : "?setup=1");
-
+  if (creatingRecorderTab) return creatingRecorderTab;
   if (recorderTabId !== null) {
-    return chrome.tabs
-      .get(recorderTabId)
-      .then(async (tab) => {
-        await placeRecorderBesideActiveTab(tab.id);
-        if (autostart && recorderPort) {
-          chrome.storage.local.get("language", (stored) => {
-            postToRecorder({
-              type: "startRecording",
-              language: stored.language || defaultLocale(),
-            });
-          });
-          backgroundRecorderTab();
-        }
-        return tab;
-      })
-      .catch(() => {
-        clearRecorderTabState();
-        return createRecorderTab(url, { active: true });
-      });
+    return chrome.tabs.get(recorderTabId).catch(() => {
+      const command = pendingRecorderCommand;
+      clearRecorderTabState();
+      pendingRecorderCommand = command;
+      if (command?.type === "stopRecording") {
+        pendingRecorderCommand = null;
+        persistRecorderSession();
+        postToSidePanels({ type: "recorderWindowClosed" }, dictationWindowId);
+        return null;
+      }
+      return openRecorderTab(autostart);
+    });
   }
-
-  return createRecorderTab(url, { active: true });
+  creatingRecorderTab = createRecorderTab(url, { active: true }).finally(() => {
+    creatingRecorderTab = null;
+  });
+  return creatingRecorderTab;
 }
 
 function createRecorderTab(url, options = {}) {
   const active = options.active !== false;
+  const query = dictationWindowId == null ? { active: true, currentWindow: true } : { active: true, windowId: dictationWindowId };
   return chrome.tabs
-    .query({ active: true, currentWindow: true })
+    .query(query)
     .then((tabs) => {
       const current = tabs[0];
       const returnId = current?.id ?? null;
-      const createOpts = {
-        url,
-        active,
-      };
+      const createOpts = { url, active };
+      if (current?.windowId != null) createOpts.windowId = current.windowId;
       if (current && typeof current.index === "number") {
         createOpts.index = current.index + 1;
         createOpts.openerTabId = current.id;
@@ -544,26 +540,27 @@ function openRecorderTabForMicPrompt() {
       });
   }
 
-  return createRecorderTab(url, { active: true });
+  return openRecorderTab(false);
 }
 
 function ensureRecorderAndCommand(command) {
+  if (command.type === "stopRecording" && !recorderPort &&
+      recorderTabId === null && !creatingRecorderTab) {
+    pendingRecorderCommand = null;
+    persistRecorderSession();
+    postToSidePanels({ type: "recorderWindowClosed" }, dictationWindowId);
+    return Promise.resolve({ success: true });
+  }
   pendingRecorderCommand = command;
   persistRecorderSession();
 
   if (postToRecorder(command)) {
     pendingRecorderCommand = null;
     persistRecorderSession();
-    if (
-      command.type === "startRecording" ||
-      command.type === "resumeRecording"
-    ) {
-      backgroundRecorderTab();
-    }
     return Promise.resolve({ success: true });
   }
 
-  return openRecorderTab(command.type === "startRecording").then(() => ({
+  return openRecorderTab(command.type === "startRecording" || command.type === "resumeRecording").then(() => ({
     success: true,
     pending: true,
   }));
@@ -572,12 +569,23 @@ function ensureRecorderAndCommand(command) {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "sidePanel") {
     sidePanelPorts.add(port);
-    clearPanelGoneTimer();
-    port.onMessage.addListener((msg) => {
-      if (!msg || !msg.type) return;
+    port.onMessage.addListener(async (msg) => {
+      await recorderSessionReady;
+      if (!msg || !msg.type || !sidePanelPorts.has(port)) return;
       rememberPanelWindow(port, msg.windowId);
 
-      if (msg.type === "panelHello" || msg.type === "liveDraft") return;
+      if (msg.type === "panelHello") {
+        const windowId = panelWindowByPort.get(port);
+        const startAt = pendingStartWindows.get(windowId);
+        pendingStartWindows.delete(windowId);
+        if (startAt && Date.now() - startAt < 15000) {
+          port.postMessage({ action: "startRecording" });
+        }
+        if (dictationPanelConnected()) clearPanelGoneTimer();
+        else scheduleStopWhenPanelGone();
+        return;
+      }
+      if (msg.type === "liveDraft") return;
 
       if (
         msg.type === "startRecording" ||
@@ -586,18 +594,41 @@ chrome.runtime.onConnect.addListener((port) => {
         msg.type === "resumeRecording"
       ) {
         const portWindow = panelWindowByPort.get(port);
+        if ((recorderTabId !== null || creatingRecorderTab || recorderPort) &&
+            dictationWindowId != null && portWindow !== dictationWindowId) {
+          port.postMessage({ type: "recorderError", error: "busy" });
+          return;
+        }
         if (Number.isInteger(portWindow)) dictationWindowId = portWindow;
         persistRecorderSession();
-        chrome.storage.local.get("language", (stored) => {
-          ensureRecorderAndCommand({
-            type: msg.type,
-            language: msg.language || stored.language || defaultLocale(),
-          }).catch(() => {});
+        const generation = ++commandGeneration;
+        if (msg.type === "startRecording" || msg.type === "resumeRecording") {
+          const stored = await chrome.storage.local.get("privacyConsentAccepted");
+          if (generation !== commandGeneration) return;
+          if (!stored.privacyConsentAccepted) {
+            port.postMessage({ type: "recorderError", error: "consent-required" });
+            return;
+          }
+        }
+        if (!sidePanelPorts.has(port) || generation !== commandGeneration) return;
+        ensureRecorderAndCommand({
+          type: msg.type,
+          language: msg.language || undefined,
+        }).catch(() => {
+          pendingRecorderCommand = null;
+          persistRecorderSession();
+          if (sidePanelPorts.has(port)) port.postMessage({ type: "recorderError", error: "start-failed" });
         });
-      } else if (msg.type === "openRecorderSetup") {
-        openRecorderTab(false).catch(() => {});
-      } else if (msg.type === "openRecorderForMicPrompt") {
-        openRecorderTabForMicPrompt().catch(() => {});
+      } else if (msg.type === "openRecorderSetup" || msg.type === "openRecorderForMicPrompt") {
+        const portWindow = panelWindowByPort.get(port);
+        if (recorderTabId !== null && dictationWindowId !== portWindow) {
+          port.postMessage({ type: "recorderError", error: "busy" });
+          return;
+        }
+        dictationWindowId = portWindow ?? null;
+        openRecorderTabForMicPrompt().catch(() => {
+          if (sidePanelPorts.has(port)) port.postMessage({ type: "recorderError", error: "start-failed" });
+        });
       }
     });
     port.onDisconnect.addListener(() => {
@@ -609,16 +640,25 @@ chrome.runtime.onConnect.addListener((port) => {
   }
 
   if (port.name === "recorder") {
-    recorderPort = port;
-    port.onMessage.addListener((msg) => {
-      if (!msg || !msg.type) return;
+    port.onMessage.addListener(async (msg) => {
+      await recorderSessionReady;
+      if (creatingRecorderTab) await creatingRecorderTab.catch(() => {});
+      if (!msg || !msg.type || recorderTabId === null ||
+          port.sender?.tab?.id !== recorderTabId ||
+          !port.sender?.url?.startsWith(chrome.runtime.getURL("recorder.html"))) return;
+      if (msg.type === "recorderReady") recorderPort = port;
+      if (recorderPort !== port) return;
 
       if (msg.type === "recorderReady") {
+        scheduleStopWhenPanelGone();
         if (pendingRecorderCommand) {
           const cmd = pendingRecorderCommand;
           pendingRecorderCommand = null;
           persistRecorderSession();
-          postToRecorder(cmd);
+          if (!postToRecorder(cmd)) {
+            pendingRecorderCommand = cmd;
+            persistRecorderSession();
+          }
         }
         return;
       }
@@ -639,6 +679,8 @@ chrome.runtime.onConnect.addListener((port) => {
 
       if (msg.type === "closeRecorderWindow") {
         closeRecorderTab();
+        postToSidePanels({ type: "recorderWindowClosed" }, dictationWindowId);
+        return;
       }
 
       postToSidePanels(msg, dictationWindowId);
@@ -661,8 +703,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== "local" || !changes.language) return;
-  const lang = changes.language.newValue || defaultLocale();
+  if (areaName !== "local" || !changes.uiLanguage) return;
+  const lang = changes.uiLanguage.newValue || defaultLocale();
   const title = contextMenuTitleForLanguage(lang);
   chrome.contextMenus.update("pasteTranscript", { title }, () => {
     if (chrome.runtime.lastError) {
@@ -678,8 +720,8 @@ chrome.runtime.onInstalled.addListener(() => {
       console.error("Failed to set side panel behavior:", error),
     );
 
-  chrome.storage.local.get("language", (stored) => {
-    createOrRefreshContextMenu(stored.language || defaultLocale());
+  chrome.storage.local.get("uiLanguage", (stored) => {
+    createOrRefreshContextMenu(stored.uiLanguage || defaultLocale());
   });
 
   chrome.storage.local.remove("sidePanelOpen");
@@ -693,18 +735,20 @@ chrome.commands.onCommand.addListener((command) => {
     if (command === "start_recording") {
       relayToSidePanel({ action: "startRecording" }, activeTab.windowId).catch(
         () => {
+          pendingStartWindows.set(activeTab.windowId, Date.now());
           openSidePanelForTab(activeTab.id);
         },
       );
     } else if (command === "stop_recording") {
+      pendingStartWindows.delete(activeTab.windowId);
       relayToSidePanel({ action: "stopRecording" }, activeTab.windowId).catch(
         () => {
           openSidePanelForTab(activeTab.id);
         },
       );
     } else if (command === "toggle_side_panel") {
-      if (isSidePanelConnected()) {
-        closeSidePanelForTab(activeTab.id);
+      if (isSidePanelConnected(activeTab.windowId)) {
+        closeSidePanelForTab(activeTab.id, activeTab.windowId);
       } else {
         openSidePanelForTab(activeTab.id);
       }
@@ -721,21 +765,27 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
       return sendPasteToTab(tab.id, textToPaste, {
         requestPermission: true,
         tabUrl: tab.url,
-      });
+        frameId: info.frameId,
+      }).then((result) => postToSidePanels({ type: "pasteCompleted", success: result.success }, tab.windowId));
     })
     .catch((error) => console.error("Context menu paste failed:", error));
 });
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (!request || sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(""))) {
+    sendResponse({ success: false });
+    return false;
+  }
   if (request.action === "closeSidePanel") {
-    const windowId = sender.tab?.windowId;
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const windowId = request.windowId ?? sender.tab?.windowId;
+    const query = windowId != null ? { active: true, windowId } : { active: true, currentWindow: true };
+    chrome.tabs.query(query, (tabs) => {
       const tab =
         (windowId != null
           ? tabs.find((item) => item.windowId === windowId)
           : null) || tabs[0];
       if (tab?.id) {
-        closeSidePanelForTab(tab.id).finally(() => {
+        closeSidePanelForTab(tab.id, tab.windowId).finally(() => {
           sendResponse({ success: true });
         });
       } else {
@@ -812,4 +862,4 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   return true;
 });
 
-restoreRecorderSession();
+const recorderSessionReady = restoreRecorderSession();

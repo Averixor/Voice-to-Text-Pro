@@ -3,7 +3,7 @@
 // Paste transcript into the focused (or last) editable field.
 // ===========================================
 
-class VoiceToTextPasteHelper {
+var VoiceToTextPasteHelper = class VoiceToTextPasteHelper {
   constructor() {
     this.lastEditableElement = null;
     this.lastContentEditableRange = null;
@@ -18,13 +18,13 @@ class VoiceToTextPasteHelper {
         const success = this.pasteText(request.textToPaste || "");
         sendResponse({ success });
       }
-      return true;
+      return false;
     });
   }
 
   setupEditableTracking() {
     const rememberFromEvent = (event) => {
-      const editable = this.findEditableElement(event.target);
+      const editable = this.findEditableElement(event.composedPath()[0] || event.target);
       if (editable) {
         this.rememberEditableElement(editable);
       }
@@ -84,7 +84,13 @@ class VoiceToTextPasteHelper {
       current !== document &&
       current !== document.documentElement
     ) {
+      if (current.nodeType === Node.ELEMENT_NODE &&
+          (current.tagName === "INPUT" || current.tagName === "TEXTAREA" ||
+           current.getAttribute?.("contenteditable") === "false")) {
+        return this.isEditableElement(current) ? current : null;
+      }
       if (this.isEditableElement(current)) {
+        while (current.parentElement?.isContentEditable) current = current.parentElement;
         return current;
       }
       current = this.parentAcrossShadow(current);
@@ -97,7 +103,7 @@ class VoiceToTextPasteHelper {
 
     const tagName = element.tagName;
     if (tagName === "TEXTAREA") {
-      return !element.disabled && !element.readOnly;
+      return !element.disabled && !element.readOnly && !element.matches?.(":disabled");
     }
 
     if (tagName === "INPUT") {
@@ -109,7 +115,7 @@ class VoiceToTextPasteHelper {
         "tel",
         "email",
       ]);
-      return textInputTypes.has(type) && !element.disabled && !element.readOnly;
+      return textInputTypes.has(type) && !element.disabled && !element.readOnly && !element.matches?.(":disabled");
     }
 
     return (
@@ -121,6 +127,7 @@ class VoiceToTextPasteHelper {
   rememberEditableElement(element) {
     if (!this.isEditableElement(element)) return;
 
+    if (this.lastEditableElement !== element) this.lastContentEditableRange = null;
     this.lastEditableElement = element;
 
     if (
@@ -149,9 +156,13 @@ class VoiceToTextPasteHelper {
       return activeEditable;
     }
 
+    const active = this.deepActiveElement(document.activeElement);
+    if (active?.tagName === "INPUT" || active?.tagName === "TEXTAREA" ||
+        active?.closest?.("[contenteditable=false]")) return null;
+
     if (
       this.lastEditableElement &&
-      document.contains(this.lastEditableElement) &&
+      this.lastEditableElement.isConnected &&
       this.isEditableElement(this.lastEditableElement)
     ) {
       return this.lastEditableElement;
@@ -199,7 +210,7 @@ class VoiceToTextPasteHelper {
     const activeRange =
       selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
 
-    if (activeRange) {
+    if (activeRange && target.contains(activeRange.commonAncestorContainer)) {
       activeRange.deleteContents();
       const textNode = document.createTextNode(textToPaste);
       activeRange.insertNode(textNode);
@@ -216,7 +227,6 @@ class VoiceToTextPasteHelper {
 
   pasteText(textToPaste) {
     if (!textToPaste) {
-      chrome.runtime.sendMessage({ action: "pasteCompleted", success: false });
       return false;
     }
 
@@ -235,7 +245,6 @@ class VoiceToTextPasteHelper {
         }
 
         if (success) {
-          chrome.runtime.sendMessage({ action: "pasteCompleted", success: true });
           return true;
         }
 
@@ -305,10 +314,9 @@ class VoiceToTextPasteHelper {
       }
     }
 
-    chrome.runtime.sendMessage({ action: "pasteCompleted", success });
     return success;
   }
-}
+};
 
 if (!globalThis.__voiceToTextProContentInstance) {
   globalThis.__voiceToTextProContentInstance = new VoiceToTextPasteHelper();

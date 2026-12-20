@@ -37,22 +37,26 @@ const outName = `Voice-to-Text-Pro-v${manifest.version}.zip`;
 const outPath = path.join(outDir, outName);
 fs.rmSync(outPath, { force: true });
 
-const zip = spawnSync("zip", ["-r", outPath, ...files], {
-  cwd: root,
-  stdio: "inherit",
-});
-if (zip.status !== 0) {
-  process.exit(zip.status || 1);
+const windows = process.platform === "win32";
+const command = windows ? "tar.exe" : "zip";
+const args = windows
+  ? ["-a", "-cf", outPath, ...files]
+  : ["-r", outPath, ...files];
+const archive = spawnSync(command, args, { cwd: root, stdio: "inherit" });
+if (archive.error || archive.status !== 0) {
+  console.error(archive.error || "Archive creation failed");
+  process.exit(archive.status || 1);
 }
 
-const listing = spawnSync("unzip", ["-l", outPath], { encoding: "utf8" });
-const listingText = listing.stdout || "";
-if (!listingText.includes("manifest.json")) {
-  console.error("Zip is missing manifest.json");
-  process.exit(1);
-}
-if (listingText.includes("manifest.json") && /\/manifest\.json/.test(listingText)) {
-  console.error("manifest.json must sit at the zip root");
+const listing = spawnSync(
+  windows ? "tar.exe" : "unzip",
+  windows ? ["-tf", outPath] : ["-Z1", outPath],
+  { encoding: "utf8" },
+);
+const entries = listing.stdout.trim().split(/\r?\n/).sort();
+if (listing.error || listing.status !== 0 ||
+    JSON.stringify(entries) !== JSON.stringify([...files].sort())) {
+  console.error("Unexpected extension archive contents");
   process.exit(1);
 }
 

@@ -1,6 +1,19 @@
 # Changelog
 
-## 3.4.1 — 2026-10-24
+## 3.4.1 — 2026-12-20
+
+### Latest fixes
+
+- Fixed duplicate recognition starts and cancellation while microphone permission is pending.
+- Improved recorder tab recovery, Stop/Pause/Resume handling and window-specific commands.
+- Kept clear-on-close drafts in panel memory and checked draft expiration when reading saved text.
+- Fixed repeated paste-helper injection, frame selection, and unsafe editable-field fallback.
+- Selected punctuation rules by dictation language and corrected Cyrillic word boundaries.
+- Localized the recorder and context menu using the interface language.
+- Fixed Windows ZIP packaging and added an archive-content check.
+- Expanded automated regression tests and verified extension loading, consent, draft privacy and paste behavior in Chrome 159.
+
+See [AUDIT.md](AUDIT.md) for the full audit and verification limits.
 
 ### Fixed before release
 

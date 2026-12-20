@@ -28,7 +28,12 @@
   let language = "ru-RU";
   /** @type {ReturnType<typeof AppI18n.getPack>|null} */
   let pack = null;
-  let pendingStart = false;
+  let startRequested = false;
+  let operation = 0;
+  let recognitionActive = false;
+  let stopping = false;
+  let pausing = false;
+  let micRequest = null;
   let emitStoppedOnEnd = true;
   let sessionAnnounced = false;
   let closeTimer = null;
@@ -108,9 +113,7 @@
         setTimeout(connectPort, 250);
       });
       post({ type: "recorderReady" });
-      if (pendingStart) {
-        startRecognition();
-      }
+
     } catch (e) {
       setTimeout(connectPort, 500);
     }
@@ -146,19 +149,29 @@
     cancelRestart();
     restartTimer = setTimeout(() => {
       restartTimer = null;
-      if (!recognition || !isRecording || isPaused) return;
+      if (!recognition || !isRecording || isPaused || recognitionActive) return;
       try {
         recognition.start();
+        recognitionActive = true;
       } catch (e) {
         if (e && e.name === "InvalidStateError") return;
         isRecording = false;
+        startRequested = false;
+        allowBtn.disabled = false;
         post({ type: "recorderError", error: "restart-failed" });
         setStatus("err", pack?.errStartFailed || "Failed to restart");
       }
     }, 50);
   }
 
-  async function ensureMic() {
+  function ensureMic() {
+    if (!micRequest) {
+      micRequest = requestMic().finally(() => { micRequest = null; });
+    }
+    return micRequest;
+  }
+
+  async function requestMic() {
     if (!navigator.mediaDevices?.getUserMedia) return false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -186,6 +199,7 @@
     recognition.lang = language;
 
     recognition.onstart = () => {
+      if (!startRequested || isPaused) return;
       isRecording = true;
       allowBtn.disabled = true;
       allowLabel.textContent = pack?.micPageAllowedBtn || "Allowed";
@@ -208,6 +222,8 @@
       if (errorCode === "no-speech" || errorCode === "aborted") return;
 
       cancelRestart();
+      startRequested = false;
+      allowBtn.disabled = false;
       isRecording = false;
       isPaused = false;
       sessionAnnounced = false;
@@ -224,8 +240,22 @@
     };
 
     recognition.onend = () => {
-      if (isRecording && !isPaused) {
-        scheduleRestart();
+      recognitionActive = false;
+      if (stopping) {
+        stopping = false;
+        cancelAutoClose();
+        post({ type: "closeRecorderWindow" });
+        return;
+      }
+      if (pausing) {
+        pausing = false;
+        post({ type: "recorderPaused" });
+        return;
+      }
+      if (startRequested && !isPaused) {
+        // Resume may have arrived while the previous recognition was ending.
+        if (isRecording) scheduleRestart();
+        else startRecognition();
         return;
       }
       if (!isPaused && emitStoppedOnEnd) {
@@ -257,9 +287,15 @@
   }
 
   async function startRecognition() {
-    pendingStart = false;
+    if (startRequested && !isPaused && isRecording) return;
+    if (stopping || pausing) return;
+    cancelAutoClose();
+    startRequested = true;
+    isPaused = false;
     emitStoppedOnEnd = true;
+    const attempt = ++operation;
     const ok = await ensureMic();
+    if (attempt !== operation || !startRequested) return;
     if (!ok) {
       allowBtn.disabled = false;
       allowLabel.textContent = pack?.micPageAllowBtn || "Allow microphone";
@@ -273,7 +309,12 @@
       return;
     }
 
-    if (!initRecognition()) return;
+    if (!initRecognition()) {
+      startRequested = false;
+      post({ type: "recorderError", error: "unsupported" });
+      return;
+    }
+    if (recognitionActive) return;
 
     isPaused = false;
     recognition.lang = language;
@@ -281,67 +322,76 @@
 
     try {
       recognition.start();
+      recognitionActive = true;
     } catch (e) {
-      if (e && e.name === "InvalidStateError") {
-        isRecording = true;
-        if (!sessionAnnounced) {
-          sessionAnnounced = true;
-          post({ type: "recorderStarted" });
-        }
-        return;
-      }
+      startRequested = false;
+      isRecording = false;
+      allowBtn.disabled = false;
       post({ type: "recorderError", error: "start-failed" });
       setStatus("err", pack?.errStartFailed || "Failed to start");
     }
   }
 
   function stopRecognition() {
+    if (stopping) return;
+    operation++;
+    startRequested = false;
     isPaused = false;
     isRecording = false;
     sessionAnnounced = false;
     emitStoppedOnEnd = false;
+    pausing = false;
     cancelRestart();
-    if (recognition) {
+    setStatus("ok", pack?.recorderClosing || "Done. Closing…");
+    post({ type: "recorderStopped" });
+    if (recognitionActive) {
+      stopping = true;
+      scheduleClose(1200);
       try {
         recognition.stop();
-      } catch (e) {
-        /* ignore */
+      } catch {
+        post({ type: "closeRecorderWindow" });
       }
+    } else {
+      stopping = true;
+      post({ type: "closeRecorderWindow" });
     }
-    post({ type: "recorderStopped" });
-    setStatus("ok", pack?.recorderClosing || "Done. Closing…");
-    scheduleClose(600);
   }
 
   function pauseRecognition() {
-    if (!isRecording || isPaused) return;
+    if (!isRecording || isPaused || stopping) return;
+    operation++;
+    startRequested = false;
     isPaused = true;
     isRecording = false;
     sessionAnnounced = false;
     cancelRestart();
-    if (recognition) {
+    setStatus("ok", pack?.statusPaused || "Paused");
+    if (recognitionActive) {
+      pausing = true;
       try {
         recognition.stop();
-      } catch (e) {
-        /* ignore */
+        return;
+      } catch {
+        pausing = false;
       }
     }
     post({ type: "recorderPaused" });
-    setStatus("ok", pack?.statusPaused || "Paused");
   }
 
   async function resumeRecognition() {
-    isPaused = true;
     await startRecognition();
   }
 
   allowBtn.addEventListener("click", async () => {
+    const attempt = operation;
     const ok = await ensureMic();
+    if (attempt !== operation) return;
     if (ok) {
       allowBtn.disabled = true;
       allowLabel.textContent = pack?.micPageAllowedBtn || "Allowed";
       post({ type: "micGranted" });
-      if (autoStart) {
+      if (startRequested) {
         setStatus(
           "ok",
           pack?.micPageSuccess || "Microphone allowed. Starting…",
@@ -361,17 +411,17 @@
     }
   });
 
-  chrome.storage.local.get(["language"], (stored) => {
-    language = stored.language || "ru-RU";
-    applyPack(getPack(language));
+  chrome.storage.local.get(["language", "uiLanguage", "privacyConsentAccepted"], (stored) => {
+    const fallback = AppI18n.normalizeLocale(chrome.i18n?.getUILanguage?.() || "en-US");
+    language = stored.language || fallback;
+    applyPack(getPack(stored.uiLanguage || fallback));
     connectPort();
 
-    if (autoStart) {
-      if (port) startRecognition();
-      else pendingStart = true;
-    } else {
+    if (!autoStart && stored.privacyConsentAccepted) {
       // Setup / mic-prompt tab: try silently; if denied, wait for Allow click.
+      const attempt = operation;
       ensureMic().then((ok) => {
+        if (attempt !== operation || startRequested) return;
         if (ok) {
           allowBtn.disabled = true;
           allowLabel.textContent = pack?.micPageAllowedBtn || "Allowed";

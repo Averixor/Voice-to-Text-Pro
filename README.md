@@ -91,15 +91,14 @@ The spell check language follows the selected recognition language.
 | --------------------- | ------------------------------ |
 | `Ctrl+Shift+1`        | Start recording                |
 | `Ctrl+Shift+2`        | Stop recording                 |
-| `Ctrl+Shift+I`        | Insert text into focused field |
+| `Ctrl+Shift+Enter`    | Insert text into focused field |
 | `Ctrl+Shift+9`        | Open or close the side panel   |
 | `Ctrl+C` in the field | Copy text                      |
-| `Ctrl+Del`            | Clear text                     |
 
 On macOS:
 
 - **Chrome commands** (`start` / `stop` / `toggle panel`) use `Command` instead of `Ctrl` (see `manifest.json` `mac` suggested keys).
-- **In-panel shortcuts** (Start, Stop, Insert, Copy, Clear) accept either `Ctrl` or `Command`.
+- **In-panel Insert shortcut** accepts either `Ctrl` or `Command`. Use the Clear button to clear the whole draft.
 
 ---
 
@@ -125,7 +124,7 @@ On macOS:
 6. Use **Pause**, **Resume**, or **Stop** when needed.
 7. Click **Insert** to paste the recognized text into the active page.
 
-All settings and the current draft are saved automatically.
+Settings are saved automatically. The draft is saved according to the selected retention option. In the clear-on-close mode, the draft stays in the open panel only.
 
 On first use, accept the in-panel privacy notice before recording. Speech recognition uses Google’s Web Speech service over the internet.
 
@@ -134,7 +133,7 @@ On first use, accept the in-panel privacy notice before recording. Speech recogn
 ## Privacy
 
 - **Speech:** audio is processed by Google’s Web Speech API (network required).
-- **Drafts:** stored only in `chrome.storage.local` on the device.
+- **Drafts:** stored in `chrome.storage.local` on the device when persistence is enabled. Expired 7-day drafts are discarded when read.
 - **Page access:** scripts are injected only after Insert or the context-menu paste action; optional host access may be requested for that site.
 - **In-extension policy:** open `privacy.html` from the side-panel notice (or via `chrome.runtime.getURL("privacy.html")`).
 - **Chrome Web Store Privacy Policy URL:** `https://averixor.github.io/Voice-to-Text-Pro/privacy.html`
@@ -273,6 +272,8 @@ Build the store zip from the repo root so `manifest.json` is at the archive root
 npm run pack
 ```
 
+On Windows the pack script uses the built-in `tar.exe`; on Unix it uses `zip` and `unzip`.
+
 Output: `dist/Voice-to-Text-Pro-v3.4.1.zip` (gitignored). Publish that file on GitHub Releases; do not commit zip archives.
 
 ---
@@ -383,10 +384,9 @@ Averixor
 | --------------- | ---------------------------------- |
 | `Ctrl+Shift+1`  | Почати запис                       |
 | `Ctrl+Shift+2`  | Зупинити запис                     |
-| `Ctrl+Shift+I`  | Вставити текст в активне поле      |
+| `Ctrl+Shift+Enter`  | Вставити текст в активне поле      |
 | `Ctrl+Shift+9`  | Відкрити або закрити бокову панель |
 | `Ctrl+C` у полі | Копіювати текст                    |
-| `Ctrl+Del`      | Очистити текст                     |
 
 На macOS:
 
