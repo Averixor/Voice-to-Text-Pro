@@ -280,7 +280,9 @@ Output: `dist/Voice-to-Text-Pro-v3.4.1.zip` (gitignored). Publish that file on G
 
 ## License
 
-MIT License — see the [`LICENSE`](LICENSE) file in this repository.
+Copyright © 2026 Averixor. Licensed under the [MIT License](LICENSE).
+
+You may use, modify, and redistribute the software, including for commercial purposes, provided that the copyright and license notices are retained. Third-party icon license notices are available in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt). Both license files are included in the release archive.
 
 ---
 
@@ -563,7 +565,9 @@ Averixor
 
 ## Ліцензія
 
-MIT License — див. файл [`LICENSE`](LICENSE) у репозиторії.
+Copyright © 2026 Averixor. Проєкт поширюється за умовами [ліцензії MIT](LICENSE).
+
+Програмне забезпечення можна використовувати, змінювати та поширювати, зокрема з комерційною метою, за умови збереження повідомлень про авторські права та ліцензію. Ліцензії сторонніх іконок наведено у файлі [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt). Обидва ліцензійні файли входять до архіву релізу.
 
 ---
 

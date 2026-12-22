@@ -9,6 +9,8 @@ const manifest = JSON.parse(
 );
 
 const files = [
+  "LICENSE",
+  "THIRD_PARTY_NOTICES.txt",
   "manifest.json",
   "background.js",
   "sidepanel.html",
