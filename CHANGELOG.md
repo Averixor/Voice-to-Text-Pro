@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.2 — 2026-12-22
+
+- Include the MIT license and third-party icon notices in every extension ZIP.
+- Declare the MIT license and copyright holder in project metadata and documentation.
+
 ## 3.4.1 — 2026-12-20
 
 ### Latest fixes

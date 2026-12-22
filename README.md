@@ -1,4 +1,4 @@
-# Voice-to-Text Pro 3.4.1
+# Voice-to-Text Pro 3.4.2
 
 **Voice-to-Text Pro** is a Chrome extension that converts speech to text using the **Web Speech API**.
 
@@ -104,7 +104,7 @@ On macOS:
 
 ## Installation
 
-1. Download the release archive: `dist/Voice-to-Text-Pro-v3.4.1.zip` (build it with `npm run pack`).
+1. Download the release archive: `dist/Voice-to-Text-Pro-v3.4.2.zip` (build it with `npm run pack`).
 2. Extract the archive.
 3. Open Google Chrome.
 4. Go to `chrome://extensions/`.
@@ -274,7 +274,7 @@ npm run pack
 
 On Windows the pack script uses the built-in `tar.exe`; on Unix it uses `zip` and `unzip`.
 
-Output: `dist/Voice-to-Text-Pro-v3.4.1.zip` (gitignored). Publish that file on GitHub Releases; do not commit zip archives.
+Output: `dist/Voice-to-Text-Pro-v3.4.2.zip` (gitignored). Publish that file on GitHub Releases; do not commit zip archives.
 
 ---
 
@@ -399,7 +399,7 @@ Averixor
 
 ## Встановлення
 
-1. Завантажте релізний архів: `Voice-to-Text-Pro-v3.4.1.zip`.
+1. Завантажте релізний архів: `Voice-to-Text-Pro-v3.4.2.zip`.
 2. Розпакуйте архів.
 3. Відкрийте Google Chrome.
 4. Перейдіть за адресою `chrome://extensions/`.
@@ -559,7 +559,7 @@ Averixor
 
 Рекомендована назва релізного архіву:
 
-`Voice-to-Text-Pro-v3.4.1.zip`
+`Voice-to-Text-Pro-v3.4.2.zip`
 
 ---
 

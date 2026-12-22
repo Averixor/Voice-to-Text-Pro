@@ -1,4 +1,4 @@
-# Voice to Text Pro — project checklist v3.4.1
+# Voice to Text Pro — project checklist v3.4.2
 
 ## Project description
 
@@ -21,6 +21,7 @@ Voice-to-Text-Pro-v3.4/
 ├── privacy.html                  # Privacy Policy (package copy)
 ├── styles.css                    # Side panel styles + prefers-reduced-motion
 ├── LICENSE                       # MIT
+├── THIRD_PARTY_NOTICES.txt       # Third-party icon license notices
 ├── icons/
 │   ├── icon16.png
 │   ├── icon48.png
@@ -137,6 +138,6 @@ Voice-to-Text-Pro-v3.4/
 
 ---
 
-**Documentation updated:** May 2026
-**Project version (`manifest`):** 3.4.1
+**Documentation updated:** December 2026
+**Project version (`manifest`):** 3.4.2
 **Current verification:** see [AUDIT.md](AUDIT.md). Live microphone, permissions and Chrome Web Store submission still require interactive verification.
