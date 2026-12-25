@@ -21,6 +21,10 @@ class SpeechToTextPro {
     this.draftRetention = "keep";
     this.saveTimeout = null;
     this._transientStatusTimer = null;
+    this._autoClearDelayTimer = null;
+    this._autoClearCountdownTimer = null;
+    this._autoClearEraseTimer = null;
+    this._autoClearSecondsLeft = 0;
 
     this.privacyConsentAccepted = false;
     this.settingsLoaded = false;
@@ -136,6 +140,9 @@ class SpeechToTextPro {
 
     if (msg.type === "pasteCompleted") {
       this.showTransientStatus(msg.success ? this.pack.toastPasteOk : this.pack.toastPasteFail, 2500, !msg.success);
+      if (msg.success && this.output.value.trim()) {
+        this.scheduleAutoClear();
+      }
       return;
     }
 
@@ -248,6 +255,7 @@ class SpeechToTextPro {
   }
 
   applyRecorderChunks(chunks) {
+    this.cancelAutoClear();
     const el = this.output;
     const composed = this.finalTranscript + this.interimTranscript;
     if (el.value !== composed) {
@@ -312,6 +320,14 @@ class SpeechToTextPro {
     this.privacyConsent = document.getElementById("privacyConsent");
     this.privacyAcceptBtn = document.getElementById("privacyAcceptBtn");
     this.privacyPolicyLink = document.getElementById("privacyPolicyLink");
+    this.clearConfirmModal = document.getElementById("clearConfirmModal");
+    this.clearConfirmBody = document.getElementById("clearConfirmBody");
+    this.clearCancelBtn = document.getElementById("clearCancelBtn");
+    this.clearConfirmBtn = document.getElementById("clearConfirmBtn");
+    this.autoClearToast = document.getElementById("autoClearToast");
+    this.autoClearMessage = document.getElementById("autoClearMessage");
+    this.autoClearCancelBtn = document.getElementById("autoClearCancelBtn");
+    this.autoClearProgress = document.getElementById("autoClearProgress");
     this.sessionStats = document.getElementById("sessionStats");
     this.editorOverlay = document.getElementById("editorOverlay");
     this.waveContainer = document.getElementById("waveContainer");
@@ -435,6 +451,24 @@ class SpeechToTextPro {
       this.privacyPolicyLink.href = chrome.runtime.getURL("privacy.html");
     }
 
+    setText(this.clearConfirmBody, p.clearConfirm);
+    if (this.clearCancelBtn) {
+      setText(
+        this.clearCancelBtn.querySelector("span"),
+        p.btnCancel || "Cancel",
+      );
+    }
+    if (this.clearConfirmBtn) {
+      setText(this.clearConfirmBtn.querySelector("span"), p.btnClear);
+    }
+    if (this.autoClearCancelBtn) {
+      setText(
+        this.autoClearCancelBtn.querySelector("span"),
+        p.btnCancel || "Cancel",
+      );
+    }
+    this.updateAutoClearLabel();
+
     setText(q(".footer-content .version"), p.footerVersion);
 
     this.setupSpellCheck();
@@ -455,6 +489,31 @@ class SpeechToTextPro {
     );
     this.copyBtn.addEventListener("click", () => this.copyToClipboard());
     this.clearBtn.addEventListener("click", () => this.clearText());
+    if (this.clearCancelBtn) {
+      this.clearCancelBtn.addEventListener("click", () =>
+        this.hideClearConfirm(),
+      );
+    }
+    if (this.clearConfirmBtn) {
+      this.clearConfirmBtn.addEventListener("click", () =>
+        this.confirmClearText(),
+      );
+    }
+    if (this.autoClearCancelBtn) {
+      this.autoClearCancelBtn.addEventListener("click", () =>
+        this.cancelAutoClear(true),
+      );
+    }
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.isClearConfirmOpen()) return;
+      if (
+        this.clearConfirmModal?.contains(e.target) ||
+        this.clearBtn?.contains(e.target)
+      ) {
+        return;
+      }
+      this.hideClearConfirm(false);
+    });
     this.closeBtn.addEventListener("click", () => this.closeSidePanel());
     if (this.privacyAcceptBtn) {
       this.privacyAcceptBtn.addEventListener("click", () =>
@@ -496,6 +555,7 @@ class SpeechToTextPro {
     });
 
     this.output.addEventListener("input", () => {
+      this.cancelAutoClear();
       this.syncTranscriptFromOutput();
       this.updateStats();
       this.updateEditorOverlay();
@@ -598,6 +658,7 @@ class SpeechToTextPro {
     this.currentLanguage = this.languageSelect.value;
     this.finalTranscript = this.output.value;
     this.interimTranscript = "";
+    this.cancelAutoClear();
     this.isPaused = false;
     this.pendingStartAfterMic = true;
     this.preparing = true;
@@ -683,6 +744,9 @@ class SpeechToTextPro {
       const message = pasteMessage(response);
       if (response?.success) {
         this.showTransientStatus(message);
+        if (this.output.value.trim()) {
+          this.scheduleAutoClear();
+        }
       } else {
         this.showTransientStatus(message, 2500, true);
       }
@@ -873,7 +937,12 @@ class SpeechToTextPro {
 
   copyToClipboard() {
     const text = this.output.value;
-    const done = () => this.showTransientStatus(this.pack.toastCopied);
+    const done = () => {
+      this.showTransientStatus(this.pack.toastCopied);
+      if (text.trim()) {
+        this.scheduleAutoClear();
+      }
+    };
     const fallback = () => {
       this.output.select();
       if (document.execCommand("copy")) done();
@@ -911,8 +980,38 @@ class SpeechToTextPro {
 
   clearText() {
     if (!this.output.value) return;
-    const question = this.pack.clearConfirm || "Clear the entire draft?";
-    if (!window.confirm(question)) return;
+    this.showClearConfirm();
+  }
+
+  isClearConfirmOpen() {
+    return this.clearConfirmModal?.style.display === "flex";
+  }
+
+  isAutoClearActive() {
+    return Boolean(
+      this._autoClearDelayTimer ||
+        this._autoClearCountdownTimer ||
+        this._autoClearEraseTimer,
+    );
+  }
+
+  showClearConfirm() {
+    if (!this.clearConfirmModal) return;
+    this.cancelAutoClear();
+    this.clearConfirmModal.style.display = "flex";
+    this.clearCancelBtn?.focus?.();
+  }
+
+  hideClearConfirm(restoreFocus = true) {
+    if (!this.clearConfirmModal) return;
+    this.clearConfirmModal.style.display = "none";
+    if (restoreFocus) this.clearBtn?.focus?.();
+  }
+
+  confirmClearText() {
+    this.cancelAutoClear();
+    this.hideClearConfirm();
+    if (!this.output.value) return;
     this.output.value = "";
     this.finalTranscript = "";
     this.interimTranscript = "";
@@ -921,6 +1020,140 @@ class SpeechToTextPro {
     this.updateEditorOverlay();
     chrome.storage.local.set({ textDraft: "", textDraftSavedAt: Date.now() });
     this.showTransientStatus(this.pack.toastCleared);
+  }
+
+  updateAutoClearLabel() {
+    if (!this.autoClearMessage) return;
+    if (this._autoClearEraseTimer) {
+      this.autoClearMessage.textContent = this.pack?.autoClearing || "Clearing…";
+      return;
+    }
+    const tpl = this.pack?.autoClearIn || "Auto-clear in {s}s";
+    this.autoClearMessage.textContent = tpl.replace(
+      "{s}",
+      String(Math.max(1, this._autoClearSecondsLeft || 0)),
+    );
+  }
+
+  scheduleAutoClear(delayMs = 3000) {
+    this.cancelAutoClear();
+    if (!this.output?.value?.trim()) return;
+    this.hideClearConfirm(false);
+
+    this._autoClearSecondsLeft = Math.max(1, Math.ceil(delayMs / 1000));
+    if (this.autoClearToast) {
+      this.autoClearToast.style.display = "flex";
+    }
+    this.updateAutoClearLabel();
+
+    if (this.autoClearProgress) {
+      this.autoClearProgress.classList.remove("running");
+      this.autoClearProgress.style.animationDuration = `${delayMs}ms`;
+      void this.autoClearProgress.offsetWidth;
+      this.autoClearProgress.classList.add("running");
+    }
+
+    this._autoClearCountdownTimer = setInterval(() => {
+      this._autoClearSecondsLeft = Math.max(0, this._autoClearSecondsLeft - 1);
+      if (this._autoClearSecondsLeft > 0) {
+        this.updateAutoClearLabel();
+      }
+    }, 1000);
+
+    this._autoClearDelayTimer = setTimeout(() => {
+      this.startGradualClear();
+    }, delayMs);
+  }
+
+  startGradualClear() {
+    clearTimeout(this._autoClearDelayTimer);
+    clearInterval(this._autoClearCountdownTimer);
+    this._autoClearDelayTimer = null;
+    this._autoClearCountdownTimer = null;
+    this._autoClearSecondsLeft = 0;
+
+    if (this.autoClearProgress) {
+      this.autoClearProgress.classList.remove("running");
+    }
+
+    const words = (this.output?.value || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+    if (words === 0) {
+      this.finishAutoClear();
+      return;
+    }
+
+    this._autoClearEraseTimer = true;
+    this.updateAutoClearLabel();
+
+    const stepMs = Math.max(40, Math.min(220, Math.round(2500 / words)));
+    if (!this.eraseFirstWordStep()) return;
+
+    this._autoClearEraseTimer = setInterval(() => {
+      if (!this.eraseFirstWordStep()) {
+        clearInterval(this._autoClearEraseTimer);
+        this._autoClearEraseTimer = null;
+      }
+    }, stepMs);
+  }
+
+  eraseFirstWordStep() {
+    const current = this.output?.value || "";
+    if (!current.trim()) {
+      this.finishAutoClear();
+      return false;
+    }
+    const next = current.replace(/^\s*\S+\s*/, "");
+    this.output.value = next;
+    this.finalTranscript = next;
+    this.interimTranscript = "";
+    this.updateStats();
+    this.updateEditorOverlay();
+    if (!next.trim()) {
+      this.finishAutoClear();
+      return false;
+    }
+    return true;
+  }
+
+  finishAutoClear() {
+    this.cancelAutoClear(false);
+    this.output.value = "";
+    this.finalTranscript = "";
+    this.interimTranscript = "";
+    this.sessionWordCount = 0;
+    this.updateStats();
+    this.updateEditorOverlay();
+    chrome.storage.local.set({ textDraft: "", textDraftSavedAt: Date.now() });
+    this.showTransientStatus(this.pack?.toastCleared || "Text cleared");
+  }
+
+  cancelAutoClear(persist = false) {
+    const wasErasing = Boolean(this._autoClearEraseTimer);
+    if (this._autoClearDelayTimer) {
+      clearTimeout(this._autoClearDelayTimer);
+      this._autoClearDelayTimer = null;
+    }
+    if (this._autoClearCountdownTimer) {
+      clearInterval(this._autoClearCountdownTimer);
+      this._autoClearCountdownTimer = null;
+    }
+    if (this._autoClearEraseTimer && this._autoClearEraseTimer !== true) {
+      clearInterval(this._autoClearEraseTimer);
+    }
+    this._autoClearEraseTimer = null;
+    this._autoClearSecondsLeft = 0;
+    if (this.autoClearProgress) {
+      this.autoClearProgress.classList.remove("running");
+    }
+    if (this.autoClearToast) {
+      this.autoClearToast.style.display = "none";
+    }
+    if (persist && wasErasing) {
+      this.saveTextDraft();
+    }
   }
 
   closeSidePanel() {
@@ -935,6 +1168,7 @@ class SpeechToTextPro {
   finishDraft() {
     if (this.draftFinished || !this.settingsLoaded) return;
     this.draftFinished = true;
+    this.cancelAutoClear();
     if (this.saveTimeout) {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
@@ -973,6 +1207,18 @@ class SpeechToTextPro {
 
   handleGlobalKeyboardShortcuts(e) {
     if (e.repeat) return;
+    if (e.key === "Escape") {
+      if (this.isClearConfirmOpen()) {
+        this.hideClearConfirm();
+        e.preventDefault();
+        return;
+      }
+      if (this.isAutoClearActive()) {
+        this.cancelAutoClear(true);
+        e.preventDefault();
+        return;
+      }
+    }
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.shiftKey && e.code === "Enter") {
       this.insertTextToActiveField();

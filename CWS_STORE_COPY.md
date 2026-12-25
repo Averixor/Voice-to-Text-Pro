@@ -1,4 +1,4 @@
-# Chrome Web Store listing copy (Voice to Text Pro 3.4.2)
+# Chrome Web Store listing copy (Voice to Text Pro 3.4.3)
 
 ## Privacy Policy URL (paste into CWS form)
 
@@ -10,7 +10,7 @@ Local package copy (in-extension link only): `privacy.html`.
 
 ## Upload package
 
-`dist/Voice-to-Text-Pro-v3.4.2.zip` — runtime and license files (`manifest.json` version **3.4.2**). No `tests/`, docs, or `.github/`.
+`dist/Voice-to-Text-Pro-v3.4.3.zip` — runtime and license files (`manifest.json` version **3.4.3**). No `tests/`, docs, or `.github/`.
 
 ## Listing screenshots
 

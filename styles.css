@@ -591,6 +591,171 @@ body {
   box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
 }
 
+.clear-confirm-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 7cm;
+  max-width: calc(100% - var(--space-6));
+  min-height: 2.5cm;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: rgba(24, 24, 44, 0.96);
+  border: 1px solid rgba(239, 68, 68, 0.6);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  text-align: center;
+  animation: confirmPopupIn 0.16s ease-out;
+}
+
+.clear-confirm-message {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.clear-confirm-actions {
+  width: 100%;
+  justify-content: center;
+}
+
+.clear-confirm-actions .toast-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 10px;
+}
+
+@keyframes confirmPopupIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.floating-toast {
+  position: fixed;
+  left: var(--space-3);
+  right: var(--space-3);
+  bottom: 44px;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background-color: rgba(24, 24, 44, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  animation: toastSlideUp 0.16s ease-out;
+  overflow: hidden;
+  flex-wrap: wrap;
+}
+
+.floating-toast-danger {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.floating-toast-info {
+  border-color: rgba(99, 102, 241, 0.55);
+}
+
+@keyframes toastSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-message {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text-primary);
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.toast-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease;
+  white-space: nowrap;
+}
+
+.toast-btn-cancel {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.toast-btn-cancel:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.toast-btn-danger {
+  background: linear-gradient(135deg, var(--error) 0%, #dc2626 100%);
+  color: var(--text-primary);
+  border-color: transparent;
+}
+
+.toast-btn-danger:hover {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+}
+
+.toast-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: var(--gradient-primary);
+  transform-origin: left center;
+}
+
+.toast-progress.running {
+  animation-name: toastCountdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes toastCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
 .privacy-header {
   margin-bottom: var(--space-3);
   color: var(--text-primary);
@@ -732,7 +897,10 @@ body {
   .orb,
   .particle,
   .status-card.status-recording,
-  .wave-bar {
+  .wave-bar,
+  .clear-confirm-popup,
+  .floating-toast,
+  .toast-progress {
     animation: none !important;
   }
 

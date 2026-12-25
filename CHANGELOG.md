@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.4.3 — 2026-12-25
+
+- Replaced the browser `window.confirm` popup on Clear with a centered compact confirmation card (`7 × 2.5 cm`) inside the side panel without covering or dimming the UI, warning that all text will be deleted.
+- Added a 3-second auto-clear countdown toast after successful Copy or Insert that gradually deletes text word by word from the beginning to the end, with cancel support via button, `Esc`, manual editing, or new dictation.
+- Added localized clear-warning, Cancel, and auto-clear strings across all 10 UI languages.
+
 ## 3.4.2 — 2026-12-22
 
 - Include the MIT license and third-party icon notices in every extension ZIP.

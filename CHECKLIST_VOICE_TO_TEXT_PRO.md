@@ -1,4 +1,4 @@
-# Voice to Text Pro — project checklist v3.4.2
+# Voice to Text Pro — project checklist v3.4.3
 
 ## Project description
 
@@ -139,5 +139,5 @@ Voice-to-Text-Pro-v3.4/
 ---
 
 **Documentation updated:** December 2026
-**Project version (`manifest`):** 3.4.2
+**Project version (`manifest`):** 3.4.3
 **Current verification:** see [AUDIT.md](AUDIT.md). Live microphone, permissions and Chrome Web Store submission still require interactive verification.

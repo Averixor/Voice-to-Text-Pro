@@ -1,5 +1,5 @@
 /**
- * Static + Chrome CDP smoke for 3.4.2 CWS readiness.
+ * Static + Chrome CDP smoke for 3.4.3 CWS readiness.
  * Usage: node tests/cws-smoke.mjs
  */
 import assert from "node:assert/strict";
@@ -43,7 +43,7 @@ function checkManifest() {
     "https://*/*",
     "http://*/*",
   ]);
-  assert.equal(manifest.version, "3.4.2");
+  assert.equal(manifest.version, "3.4.3");
   console.log("OK manifest permissions minimal + optional hosts present");
 }
 

@@ -15,7 +15,7 @@ test("manifest permissions are minimal and optional hosts are declared", () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(root, "manifest.json"), "utf8"),
   );
-  assert.equal(manifest.version, "3.4.2");
+  assert.equal(manifest.version, "3.4.3");
   assert.equal(manifest.minimum_chrome_version, "116");
   assert.deepEqual([...manifest.permissions].sort(), [
     "activeTab",

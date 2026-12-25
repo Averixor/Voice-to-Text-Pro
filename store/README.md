@@ -19,7 +19,7 @@ Build from repo root:
 
 ```bash
 npm run pack
-# writes dist/Voice-to-Text-Pro-v3.4.2.zip with manifest.json at the zip root
+# writes dist/Voice-to-Text-Pro-v3.4.3.zip with manifest.json at the zip root
 ```
 
-Runtime and license files; `manifest.json` → `"version": "3.4.2"`.
+Runtime and license files; `manifest.json` → `"version": "3.4.3"`.

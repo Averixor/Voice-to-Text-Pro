@@ -406,9 +406,55 @@
         </div>
       </section>
 
+      <div
+        class="clear-confirm-popup"
+        id="clearConfirmModal"
+        style="display: none"
+        role="dialog"
+        aria-labelledby="clearConfirmBody"
+      >
+        <span id="clearConfirmBody" class="clear-confirm-message">
+          All text will be deleted.
+        </span>
+        <div class="toast-actions clear-confirm-actions">
+          <button
+            type="button"
+            class="toast-btn toast-btn-cancel"
+            id="clearCancelBtn"
+          >
+            <span>Cancel</span>
+          </button>
+          <button
+            type="button"
+            class="toast-btn toast-btn-danger"
+            id="clearConfirmBtn"
+          >
+            <span>Clear</span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        class="floating-toast floating-toast-info"
+        id="autoClearToast"
+        style="display: none"
+        role="status"
+        aria-live="polite"
+      >
+        <span id="autoClearMessage" class="toast-message">Auto-clear in 3s</span>
+        <button
+          type="button"
+          class="toast-btn toast-btn-cancel"
+          id="autoClearCancelBtn"
+        >
+          <span>Cancel</span>
+        </button>
+        <div class="toast-progress" id="autoClearProgress" aria-hidden="true"></div>
+      </div>
+
       <footer class="app-footer">
         <div class="footer-content">
-          <div class="version">v3.4.2 • Voice to Text Pro</div>
+          <div class="version">v3.4.3 • Voice to Text Pro</div>
           <div class="footer-stats">
             <div class="stat-item" id="sessionStats">
               <span>Session: 0 words</span>
